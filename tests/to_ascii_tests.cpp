@@ -276,6 +276,19 @@ TEST(to_ascii_tests, bidi_domain_checks_every_label) {
   EXPECT_EQ(ada::idna::to_ascii("1.example"), "1.example");
   // All-ASCII input, including punycode, stays on the WHATWG fast path.
   EXPECT_EQ(ada::idna::to_ascii("1.xn--mgb"), "1.xn--mgb");
+  // The label that breaks the Bidi rule can come before or after the RTL
+  // label, and can be Unicode, ASCII or ACE. "\u00F1-" ends with ES (rule 6).
+  EXPECT_EQ(ada::idna::to_ascii("\u00F1-.com"), "xn----qga.com");
+  EXPECT_TRUE(ada::idna::to_ascii("\u00F1-.\u0627").empty());
+  EXPECT_TRUE(ada::idna::to_ascii("\u0627.\u00F1-").empty());
+  EXPECT_TRUE(ada::idna::to_ascii("a-.\u0627").empty());
+  EXPECT_TRUE(ada::idna::to_ascii("xn----qga.\u0627").empty());
+  EXPECT_TRUE(ada::idna::to_ascii("\u0627.xn----qga").empty());
+  EXPECT_EQ(ada::idna::to_ascii("\u00F1.xn--zca.\u0627"),
+            "xn--ida.xn--zca.xn--mgb");
+  // An RTL ACE label makes the domain a Bidi domain too.
+  EXPECT_TRUE(ada::idna::to_ascii("\u00F1-.xn--mgb").empty());
+  EXPECT_EQ(ada::idna::to_ascii("\u00F1.xn--mgb"), "xn--ida.xn--mgb");
 }
 
 TEST(to_ascii_tests, contextj_viramas_from_newer_unicode) {

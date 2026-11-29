@@ -1,21 +1,10 @@
-# ToASCII Bench
-add_executable(to_ascii to_ascii.cpp)
-target_link_libraries(to_ascii PRIVATE ada-idna)
-target_include_directories(to_ascii PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>")
-target_include_directories(to_ascii PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/benchmarks>")
-
-
-
-include(${PROJECT_SOURCE_DIR}/cmake/import.cmake)
-
-set_off(BENCHMARK_ENABLE_TESTING)
-set_off(BENCHMARK_ENABLE_INSTALL)
-set_off(BENCHMARK_ENABLE_WERROR)
-
-# Google Benchmarks
-import_dependency(google_benchmarks google/benchmark f91b6b4)
-add_dependency(google_benchmarks)
-target_link_libraries(to_ascii PRIVATE benchmark::benchmark)
+# Google Benchmark is added by the top-level CMakeLists.txt (CPM).
+foreach(bench to_ascii domains)
+  add_executable(${bench} ${bench}.cpp)
+  target_link_libraries(${bench} PRIVATE ada-idna benchmark::benchmark)
+  target_include_directories(${bench} PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>")
+  target_include_directories(${bench} PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/benchmarks>")
+endforeach()
 
 message(STATUS "Compiler is " ${CMAKE_CXX_COMPILER_ID})
 

@@ -6,7 +6,7 @@
 
 namespace ada::idna {
 
-// Values stored in dir_value; keep in sync with BIDI_CLASSES in
+// Values stored in dir_block; keep in sync with BIDI_CLASSES in
 // scripts/unicode_data_table.py.
 enum direction : uint8_t {
   NONE,
@@ -39,9 +39,17 @@ enum direction : uint8_t {
 // scripts/unicode_data_table.py. Code points without a range are U.
 enum class joining_type : uint8_t { U, C, D, L, R, T };
 
-// Bidi direction and Joining_Type ranges live in the compressed blob as const
-// SoA arrays (dir_* and joining_*). See table_store.hpp layout asserts.
+// The Bidi_Class of every code point is a two-stage table (dir_index and
+// dir_block); Joining_Type ranges are const SoA arrays (joining_*). Both live
+// in the compressed blob. See table_store.hpp layout asserts.
 // Regenerate with: python3 scripts/unicode_data_table.py --write
+
+// No code point below this is R, AL or AN. Checked by
+// scripts/unicode_data_table.py (FIRST_RTL_CODE_POINT).
+constexpr char32_t first_rtl_code_point = 0x0590;
+
+constexpr uint32_t rtl_directions =
+    (1u << direction::R) | (1u << direction::AL) | (1u << direction::AN);
 
 // Defined in normalization.cpp.
 uint8_t get_ccc(char32_t c) noexcept;
@@ -64,11 +72,13 @@ inline static size_t find_range(const uint32_t* start, const uint32_t* last,
   return lo < count && code_point >= start[lo] ? lo : count;
 }
 
-// Assumes ensure_tables() has already been called by is_label_valid().
+// Assumes ensure_tables() has already been called.
 inline static direction find_direction(uint32_t code_point) noexcept {
-  size_t i = find_range(dir_start, dir_final, dir_table_count, code_point);
-  return i == dir_table_count ? direction::NONE
-                              : static_cast<direction>(dir_value[i]);
+  if (code_point >= 0x110000) {
+    return direction::NONE;
+  }
+  return static_cast<direction>(
+      dir_block_row(dir_index[code_point >> 8])[code_point & 0xFF]);
 }
 
 // Assumes ensure_tables() has already been called by is_label_valid().
@@ -119,53 +129,67 @@ inline static bool is_contextj_valid(std::u32string_view label) noexcept {
   return true;
 }
 
-inline static size_t find_last_not_of_nsm(
-    const std::u32string_view label) noexcept {
-  for (int i = static_cast<int>(label.size() - 1); i >= 0; i--)
-    if (find_direction(label[i]) != direction::NSM) return i;
-
-  return std::u32string_view::npos;
-}
-
 // An RTL label is a label that contains at least one character of type R, AL,
 // or AN. A domain containing one is a Bidi domain name: RFC 5893 then applies
 // to every label, including labels that are themselves all LTR.
 // https://www.rfc-editor.org/rfc/rfc5893#section-2
-inline static bool is_rtl_label(const std::u32string_view label) noexcept {
-  const size_t mask =
-      (1u << direction::R) | (1u << direction::AL) | (1u << direction::AN);
-
-  size_t directions = 0;
-  for (size_t i = 0; i < label.size(); i++) {
-    directions |= 1u << find_direction(label[i]);
-  }
-  return (directions & mask) != 0;
-}
-
-// Same as is_rtl_label, but loads the Bidi tables first. Visible to to_ascii
-// and to_unicode, which are part of this translation unit.
+//
+// Loads the tables itself. Visible to to_unicode, which is part of this
+// translation unit.
 inline static bool label_contains_rtl(std::u32string_view label) noexcept {
-  if (label.empty() || !ensure_tables() || dir_start == nullptr ||
-      dir_final == nullptr || dir_value == nullptr) {
+  if (label.empty() || !ensure_tables() || dir_index == nullptr ||
+      dir_block_flat == nullptr) {
     return false;
   }
-  return is_rtl_label(label);
+  for (char32_t c : label) {
+    if (c >= first_rtl_code_point &&
+        ((1u << find_direction(c)) & rtl_directions) != 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
-// `bidi_domain` is true when the domain name contains at least one RTL label.
-// CheckBidi then applies to this label even if the label itself has no R, AL,
-// or AN character (RFC 5893). The one-argument is_label_valid() passes false,
-// which preserves the per-label check for callers that do not know yet.
-static bool check_label(const std::u32string_view label, bool bidi_domain) {
+// The validity criteria of one label, split by whether they depend on the rest
+// of the domain name: whether it is a Bidi domain name is only known once
+// every label has been seen. to_ascii and to_unicode check each label once and
+// combine the parts with ok() when they know the answer.
+struct label_check {
+  // Every criterion other than CheckBidi holds.
+  bool valid = false;
+  // The label is an RTL label, so the domain name is a Bidi domain name.
+  bool rtl = false;
+  // The label satisfies the six conditions of RFC 5893 Section 2.
+  bool bidi = false;
+
+  [[nodiscard]] bool ok(bool bidi_domain) const noexcept {
+    return valid && (bidi || !(bidi_domain || rtl));
+  }
+};
+
+// Visible to to_ascii and to_unicode, which are part of this translation unit.
+static label_check check_label(const std::u32string_view label) {
   if (label.empty()) {
-    return true;
+    return {true, false, true};
   }
-  if (!ensure_tables() || combining_ranges == nullptr || dir_start == nullptr ||
-      dir_final == nullptr || dir_value == nullptr ||
-      joining_start == nullptr || joining_final == nullptr ||
-      joining_value == nullptr) {
-    return false;
+  if (!ensure_tables() || combining_ranges == nullptr || dir_index == nullptr ||
+      dir_block_flat == nullptr || joining_start == nullptr ||
+      joining_final == nullptr || joining_value == nullptr) {
+    return {};
   }
+
+  // An invalid RTL label still makes the domain a Bidi domain name, so `rtl`
+  // is reported even when another criterion fails.
+  uint32_t directions = 0;
+  direction last = direction::NSM;  // last direction that is not NSM
+  for (char32_t c : label) {
+    const direction d = find_direction(c);
+    directions |= 1u << d;
+    if (d != direction::NSM) {
+      last = d;
+    }
+  }
+  const bool rtl = (directions & rtl_directions) != 0;
 
   ///////////////
   // We have a normalization step which ensures that we are in NFC.
@@ -193,7 +217,7 @@ static bool check_label(const std::u32string_view label, bool bidi_domain) {
   const auto comb_it = std::ranges::lower_bound(
       comb_span, label.front(), {}, [](const auto& range) { return range[1]; });
   if (comb_it != comb_span.end() && label.front() >= (*comb_it)[0]) {
-    return false;
+    return {false, rtl, false};
   }
   // We verify this next step as part of the mapping:
   // ---------------------------------------------
@@ -207,7 +231,7 @@ static bool check_label(const std::u32string_view label, bool bidi_domain) {
   // A, in The Unicode Code Points and Internationalized Domain Names for
   // Applications (IDNA) [IDNA2008].
   if (!is_contextj_valid(label)) {
-    return false;
+    return {false, rtl, false};
   }
 
   // If CheckBidi, and if the domain name is a  Bidi domain name, then the label
@@ -239,86 +263,40 @@ static bool check_label(const std::u32string_view label, bool bidi_domain) {
   //   6.  In an LTR label, the end of the label must be a character with
   //       Bidi property L or EN, followed by zero or more characters with
   //       Bidi property NSM.
-
-  size_t last_non_nsm_char = find_last_not_of_nsm(label);
-  if (last_non_nsm_char == std::u32string_view::npos) {
-    return false;
+  //
+  // Every character after the last non-NSM character is NSM, which both the
+  // LTR and the RTL rules allow, so conditions 2, 4 and 5 only depend on the
+  // set of directions in the whole label.
+  if (last == direction::NSM) {
+    return {false, rtl, false};
   }
 
-  // A "Bidi domain name" is a domain name that contains at least one RTL label.
-  // The following rule, consisting of six conditions, applies to labels in Bidi
-  // domain names: every label, not only the RTL ones.
-  if (bidi_domain || is_rtl_label(label)) {
-    // The first character must be a character with Bidi property L, R,
-    // or AL. If it has the R or AL property, it is an RTL label; if it
-    // has the L property, it is an LTR label.
-
-    if (find_direction(label[0]) == direction::L) {
-      // Eval as LTR
-
-      // In an LTR label, only characters with the Bidi properties L, EN,
-      // ES, CS, ET, ON, BN, or NSM are allowed.
-      for (size_t i = 0; i <= last_non_nsm_char; i++) {
-        const direction d = find_direction(label[i]);
-        if (!(d == direction::L || d == direction::EN || d == direction::ES ||
-              d == direction::CS || d == direction::ET || d == direction::ON ||
-              d == direction::BN || d == direction::NSM)) {
-          return false;
-        }
-      }
-
-      const direction last_dir = find_direction(label[last_non_nsm_char]);
-      if (!(last_dir == direction::L || last_dir == direction::EN)) {
-        return false;
-      }
-
-      return true;
-
-    } else {
-      // Eval as RTL
-
-      // The first character must be R or AL; a leading AN (or any other
-      // direction) does not start a valid RTL label.
-      const direction first_dir = find_direction(label[0]);
-      if (first_dir != direction::R && first_dir != direction::AL) {
-        return false;
-      }
-
-      bool has_an = false;
-      bool has_en = false;
-      for (size_t i = 0; i <= last_non_nsm_char; i++) {
-        const direction d = find_direction(label[i]);
-
-        // In an RTL label, if an EN is present, no AN may be present, and vice
-        // versa.
-        if ((d == direction::EN && ((has_en = true) && has_an)) ||
-            (d == direction::AN && ((has_an = true) && has_en))) {
-          return false;
-        }
-
-        if (!(d == direction::R || d == direction::AL || d == direction::AN ||
-              d == direction::EN || d == direction::ES || d == direction::CS ||
-              d == direction::ET || d == direction::ON || d == direction::BN ||
-              d == direction::NSM)) {
-          return false;
-        }
-
-        if (i == last_non_nsm_char &&
-            !(d == direction::R || d == direction::AL || d == direction::AN ||
-              d == direction::EN)) {
-          return false;
-        }
-      }
-
-      return true;
-    }
+  label_check result{true, rtl, false};
+  const direction first = find_direction(label[0]);
+  if (first == direction::L) {
+    constexpr uint32_t ltr_allowed =
+        (1u << direction::L) | (1u << direction::EN) | (1u << direction::ES) |
+        (1u << direction::CS) | (1u << direction::ET) | (1u << direction::ON) |
+        (1u << direction::BN) | (1u << direction::NSM);
+    result.bidi = (directions & ~ltr_allowed) == 0 &&
+                  (last == direction::L || last == direction::EN);
+  } else if (first == direction::R || first == direction::AL) {
+    constexpr uint32_t rtl_allowed =
+        rtl_directions | (1u << direction::EN) | (1u << direction::ES) |
+        (1u << direction::CS) | (1u << direction::ET) | (1u << direction::ON) |
+        (1u << direction::BN) | (1u << direction::NSM);
+    constexpr uint32_t en_and_an =
+        (1u << direction::EN) | (1u << direction::AN);
+    result.bidi = (directions & ~rtl_allowed) == 0 &&
+                  (directions & en_and_an) != en_and_an &&
+                  (last == direction::R || last == direction::AL ||
+                   last == direction::AN || last == direction::EN);
   }
-
-  return true;
+  return result;
 }
 
 bool is_label_valid(const std::u32string_view label) {
-  return check_label(label, false);
+  return check_label(label).ok(false);
 }
 
 }  // namespace ada::idna

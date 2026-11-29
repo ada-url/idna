@@ -6,6 +6,19 @@
 #include "ada/idna/limits.h"
 #include "../src/table_store.hpp"
 
+namespace ada::idna {
+// Defined in src/normalization.cpp: full NFC without the quick check.
+void decompose_nfc(std::u32string& input);
+void compose(std::u32string& input);
+}  // namespace ada::idna
+
+static bool normalization_keeps(const std::u32string& input) {
+  std::u32string copy = input;
+  ada::idna::decompose_nfc(copy);
+  ada::idna::compose(copy);
+  return copy == input;
+}
+
 TEST(Safety, RejectsOverlongDomainInput) {
   // Non-ASCII input over the limit is rejected by to_ascii.
   std::string huge;
@@ -208,4 +221,63 @@ TEST(Safety, ComposesHangulLvPlusTrailingJamo) {
   std::u32string lv_plus_t2 = {0xC4D4, 0x11B6};
   ASSERT_TRUE(ada::idna::normalize(lv_plus_t2));
   EXPECT_EQ(lv_plus_t2, std::u32string({0xC4E3}));
+}
+
+TEST(Safety, IsAlreadyNfcQuickCheck) {
+  ASSERT_TRUE(ada::idna::ensure_tables());
+  // U+0316 has a lower class (220) than the acute hidden in U+00E1 (230), but
+  // composes with nothing, so normalization gives the same string back.
+  const std::u32string acute_grave_below = {0x00E1, 0x0316};
+  EXPECT_TRUE(ada::idna::is_already_nfc(acute_grave_below));
+  EXPECT_TRUE(normalization_keeps(acute_grave_below));
+  // U+0323 (220) composes with "a", so U+00E1 U+0323 is not NFC.
+  EXPECT_FALSE(ada::idna::is_already_nfc(std::u32string({0x00E1, 0x0323})));
+  // Marks out of canonical order.
+  EXPECT_FALSE(
+      ada::idna::is_already_nfc(std::u32string({'a', 0x0301, 0x0316})));
+  // NFC_Quick_Check=Maybe characters need the full check.
+  EXPECT_TRUE(ada::idna::is_already_nfc(std::u32string({'x', 0x0301})));
+  EXPECT_FALSE(ada::idna::is_already_nfc(std::u32string({'a', 0x0301})));
+  EXPECT_TRUE(ada::idna::is_already_nfc(std::u32string({0x1161})));
+  EXPECT_FALSE(ada::idna::is_already_nfc(std::u32string({0x1100, 0x1161})));
+  // U+113C5 is U+113C2 U+113C2, and U+113C2 composes with a preceding U+113C2.
+  EXPECT_TRUE(ada::idna::is_already_nfc(std::u32string({0x113C5})));
+  EXPECT_FALSE(ada::idna::is_already_nfc(std::u32string({0x113C2, 0x113C5})));
+  // "No" characters are never NFC, wherever they appear.
+  EXPECT_FALSE(ada::idna::is_already_nfc(std::u32string({'a', 'b', 0x212B})));
+  EXPECT_FALSE(ada::idna::is_already_nfc(std::u32string({0x0340})));
+}
+
+TEST(Safety, IsAlreadyNfcMatchesNormalizationForEveryCodePoint) {
+  ASSERT_TRUE(ada::idna::ensure_tables());
+  for (char32_t c = 0; c < 0x110000; c++) {
+    if (c >= 0xD800 && c < 0xE000) {
+      continue;
+    }
+    const std::u32string s(1, c);
+    ASSERT_EQ(ada::idna::is_already_nfc(s), normalization_keeps(s))
+        << "U+" << std::hex << uint32_t(c);
+  }
+}
+
+TEST(Safety, IsAlreadyNfcNeverClaimsNfcForAPairThatNormalizes) {
+  ASSERT_TRUE(ada::idna::ensure_tables());
+  // Starters, composites, marks of several classes, Hangul jamo and the
+  // Unicode 16 compositions whose decomposition starts with a second element.
+  const char32_t samples[] = {
+      'a',     'e',     'o',     'x',     0x00E1,  0x00E9,  0x015A,
+      0x0300,  0x0301,  0x0307,  0x0308,  0x0316,  0x0323,  0x0327,
+      0x0340,  0x0344,  0x0345,  0x0915,  0x093C,  0x094D,  0x0958,
+      0x1100,  0x1161,  0x11A8,  0x1E09,  0x1F71,  0x212B,  0xAC00,
+      0xAC01,  0x105C9, 0x105D2, 0x113B8, 0x113C2, 0x113C5, 0x113C9,
+      0x1611E, 0x16121, 0x16129, 0x16D63, 0x16D67, 0x16D68, 0x16D69};
+  for (char32_t a : samples) {
+    for (char32_t b : samples) {
+      const std::u32string s = {a, b};
+      if (ada::idna::is_already_nfc(s)) {
+        EXPECT_TRUE(normalization_keeps(s))
+            << "U+" << std::hex << uint32_t(a) << " U+" << uint32_t(b);
+      }
+    }
+  }
 }

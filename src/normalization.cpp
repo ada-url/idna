@@ -240,68 +240,52 @@ static uint8_t trailing_ccc(char32_t c) noexcept {
   return get_ccc(decomposition_data[base + length - 1]);
 }
 
-void compose(std::u32string& input);
-
-// A character that has a canonical decomposition is in NFC form only if that
-// decomposition composes back to exactly it. Singletons never do (e.g. U+212B
-// ANGSTROM SIGN). Composition exclusions do not either: their decomposition
-// composes to a different primary composite (e.g. U+1F71 -> U+03B1 U+0301 ->
-// U+03AC) or does not compose at all (e.g. U+0958 DEVANAGARI LETTER QA ->
-// U+0915 U+093C), and non-starter decompositions such as U+0344 -> U+0308
-// U+0301 stay decomposed. All are NFC_Quick_Check=No and must be normalized.
-// Since Unicode 16 the first code point of a decomposition can also compose
-// with the preceding character: U+16121 is U+1611E U+1611E, so U+1611E U+16121
-// normalizes to U+16121 U+1611E.
-static bool decomposition_is_not_nfc(char32_t previous, char32_t c) noexcept {
-  if (c >= hangul_sbase && c < hangul_sbase + hangul_scount) {
-    return false;
-  }
-  if (c >= 0x110000) {
+// Since Unicode 16 the first code point of a canonical decomposition can
+// compose with the preceding character: U+16121 is U+1611E U+1611E, so U+1611E
+// U+16121 normalizes to U+16121 U+1611E.
+static bool decomposition_composes_with_previous(char32_t previous,
+                                                 char32_t c) noexcept {
+  const size_t length = canonical_decomp_length(c);
+  if (length < 2 || previous >= 0x110000) {
     return false;
   }
   const uint16_t* const decomposition =
       decomposition_block_row(decomposition_index[c >> 8]) + (c % 256);
-  const size_t length = (decomposition[1] >> 2) - (decomposition[0] >> 2);
-  if (length == 0 || (decomposition[0] & 1)) {
-    return false;  // no canonical decomposition (or compatibility-only)
-  }
-  if (length == 1) {
-    return true;  // singleton
-  }
   const size_t base = decomposition[0] >> 2;
   if (base + length > decomposition_data_size) {
     return false;
   }
-  // Recompose the canonical decomposition; if it does not collapse back to c,
-  // then c is an exclusion / non-starter decomposition and is not NFC.
-  std::u32string decomposed(decomposition_data + base,
-                            decomposition_data + base + length);
-  compose(decomposed);
-  if (!(decomposed.size() == 1 && decomposed[0] == c)) {
-    return true;
-  }
-  return previous < 0x110000 &&
-         has_composition(
-             composition_block_row(composition_index[previous >> 8]) +
-                 (previous % 256),
-             decomposition_data[base]);
+  return has_composition(
+      composition_block_row(composition_index[previous >> 8]) +
+          (previous % 256),
+      decomposition_data[base]);
 }
 
-bool is_already_nfc(std::u32string_view input) noexcept {
-  if (input.empty()) {
-    return true;
+// Values stored in nfc_qc_block; keep in sync with NFC_QUICK_CHECK in
+// scripts/unicode_data_table.py.
+enum class nfc_quick_check : uint8_t { yes, maybe, no };
+
+// Every code point below this has NFC_Quick_Check=Yes and combining class 0.
+// Checked by scripts/unicode_data_table.py (NFC_QC_FIRST_NON_STARTER).
+constexpr char32_t nfc_qc_first_non_starter = 0x0300;
+
+static nfc_quick_check get_nfc_quick_check(char32_t c) noexcept {
+  if (c >= 0x110000) {
+    return nfc_quick_check::yes;
   }
-  if (!tables_are_ready() && !ensure_tables()) {
-    return false;
-  }
-  // 1) A character whose canonical decomposition does not compose back to it is
-  //    not NFC: singletons (e.g. U+212B), composition exclusions (e.g. U+0958)
-  //    and non-starter decompositions (e.g. U+0344), or one whose
-  //    decomposition starts with a code point that composes with the previous
-  //    character (e.g. U+1611E U+16121).
+  return static_cast<nfc_quick_check>(
+      nfc_qc_block_row(nfc_qc_index[c >> 8])[c % 256]);
+}
+
+// Decides a string with an NFC_Quick_Check=Maybe character and no "No" one.
+// It may report false for a string that is NFC; normalization then leaves it
+// unchanged.
+static bool maybe_is_nfc(std::u32string_view input) noexcept {
+  // 1) A character whose decomposition starts with a code point that composes
+  //    with the previous character (e.g. U+1611E U+16121).
   char32_t previous = 0x110000;  // none
   for (char32_t c : input) {
-    if (decomposition_is_not_nfc(previous, c)) {
+    if (decomposition_composes_with_previous(previous, c)) {
       return false;
     }
     previous = c;
@@ -319,6 +303,41 @@ bool is_already_nfc(std::u32string_view input) noexcept {
   }
   // 3) No pairwise composition would apply (including Hangul L+V / LV+T).
   return !would_compose(input);
+}
+
+// The NFC quick check of UAX #15 Section 9. "No" characters are the ones whose
+// canonical decomposition does not compose back to them: singletons (e.g.
+// U+212B), composition exclusions (e.g. U+0958, U+1F71) and non-starter
+// decompositions (e.g. U+0344). "Maybe" characters can compose with the
+// character before them (e.g. U+0301, U+1161, U+16121); only strings that have
+// one need maybe_is_nfc().
+// https://www.unicode.org/reports/tr15/#Detecting_Normalization_Forms
+bool is_already_nfc(std::u32string_view input) noexcept {
+  if (input.empty()) {
+    return true;
+  }
+  if (!tables_are_ready() && !ensure_tables()) {
+    return false;
+  }
+  uint8_t last_ccc = 0;
+  bool maybe = false;
+  for (char32_t c : input) {
+    if (c < nfc_qc_first_non_starter) {
+      last_ccc = 0;
+      continue;
+    }
+    const uint8_t ccc = get_ccc(c);
+    if (ccc != 0 && last_ccc > ccc) {
+      return false;
+    }
+    const nfc_quick_check check = get_nfc_quick_check(c);
+    if (check == nfc_quick_check::no) {
+      return false;
+    }
+    maybe = maybe || check == nfc_quick_check::maybe;
+    last_ccc = ccc;
+  }
+  return !maybe || maybe_is_nfc(input);
 }
 
 void compose(std::u32string& input) {

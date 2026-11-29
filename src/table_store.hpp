@@ -102,8 +102,6 @@ inline void convert_table_blob_to_host_endian(uint8_t* buffer) noexcept {
   u32(table_blob::off_composition_data, table_blob::count_composition_data);
   u32(table_blob::off_id_continue_flat, table_blob::count_id_continue_flat);
   u32(table_blob::off_id_start_flat, table_blob::count_id_start_flat);
-  u32(table_blob::off_dir_start, table_blob::count_dir_start);
-  u32(table_blob::off_dir_final, table_blob::count_dir_final);
   u32(table_blob::off_combining_flat, table_blob::count_combining_flat);
   u32(table_blob::off_joining_start, table_blob::count_joining_start);
   u32(table_blob::off_joining_final, table_blob::count_joining_final);
@@ -123,9 +121,12 @@ static_assert(table_blob::count_ccc_block ==
 static_assert(table_blob::count_composition_block ==
               table_blob::composition_block_rows *
                   table_blob::composition_block_cols);
-static_assert(table_blob::count_dir_start == table_blob::dir_table_count &&
-              table_blob::count_dir_final == table_blob::dir_table_count &&
-              table_blob::count_dir_value == table_blob::dir_table_count);
+static_assert(table_blob::count_nfc_qc_index == 4352);
+static_assert(table_blob::count_nfc_qc_block ==
+              table_blob::nfc_qc_block_rows * table_blob::nfc_qc_block_cols);
+static_assert(table_blob::count_dir_index == 4352);
+static_assert(table_blob::count_dir_block ==
+              table_blob::dir_block_rows * table_blob::dir_block_cols);
 static_assert(
     table_blob::count_joining_start == table_blob::joining_table_count &&
     table_blob::count_joining_final == table_blob::joining_table_count &&
@@ -145,8 +146,6 @@ static_assert(table_blob::off_composition_block % alignof(uint16_t) == 0);
 static_assert(table_blob::off_composition_data % alignof(char32_t) == 0);
 static_assert(table_blob::off_id_continue_flat % alignof(uint32_t) == 0);
 static_assert(table_blob::off_id_start_flat % alignof(uint32_t) == 0);
-static_assert(table_blob::off_dir_start % alignof(uint32_t) == 0);
-static_assert(table_blob::off_dir_final % alignof(uint32_t) == 0);
 static_assert(table_blob::off_combining_flat % alignof(uint32_t) == 0);
 static_assert(table_blob::off_joining_start % alignof(uint32_t) == 0);
 static_assert(table_blob::off_joining_final % alignof(uint32_t) == 0);
@@ -180,16 +179,18 @@ ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_composition_block,
                            table_blob::count_composition_block, 2);
 ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_composition_data,
                            table_blob::count_composition_data, 4);
+ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_nfc_qc_index,
+                           table_blob::count_nfc_qc_index, 1);
+ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_nfc_qc_block,
+                           table_blob::count_nfc_qc_block, 1);
 ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_id_continue_flat,
                            table_blob::count_id_continue_flat, 4);
 ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_id_start_flat,
                            table_blob::count_id_start_flat, 4);
-ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_dir_start,
-                           table_blob::count_dir_start, 4);
-ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_dir_final,
-                           table_blob::count_dir_final, 4);
-ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_dir_value,
-                           table_blob::count_dir_value, 1);
+ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_dir_index,
+                           table_blob::count_dir_index, 1);
+ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_dir_block,
+                           table_blob::count_dir_block, 1);
 ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_combining_flat,
                            table_blob::count_combining_flat, 4);
 ADA_IDNA_SECTION_IN_BOUNDS(table_blob::off_joining_start,
@@ -215,6 +216,8 @@ inline const uint8_t* ccc_block_flat = nullptr;
 inline const uint8_t* composition_index = nullptr;
 inline const uint16_t* composition_block_flat = nullptr;
 inline const char32_t* composition_data = nullptr;
+inline const uint8_t* nfc_qc_index = nullptr;
+inline const uint8_t* nfc_qc_block_flat = nullptr;
 
 // --- Identifier --------------------------------------------------------------
 // Pointer-to-array alias. CF17 vs CF22 disagree on spacing inside (*)[2].
@@ -224,10 +227,9 @@ using range_pair_ptr = const uint32_t(*)[2];
 inline range_pair_ptr id_continue = nullptr;
 inline range_pair_ptr id_start = nullptr;
 
-// --- Validity (const SoA) ----------------------------------------------------
-inline const uint32_t* dir_start = nullptr;
-inline const uint32_t* dir_final = nullptr;
-inline const uint8_t* dir_value = nullptr;
+// --- Validity ----------------------------------------------------------------
+inline const uint8_t* dir_index = nullptr;
+inline const uint8_t* dir_block_flat = nullptr;
 inline range_pair_ptr combining_ranges = nullptr;
 inline const uint32_t* joining_start = nullptr;
 inline const uint32_t* joining_final = nullptr;
@@ -235,7 +237,6 @@ inline const uint8_t* joining_value = nullptr;
 
 inline constexpr size_t id_continue_count = table_blob::id_continue_count;
 inline constexpr size_t id_start_count = table_blob::id_start_count;
-inline constexpr size_t dir_table_count = table_blob::dir_table_count;
 inline constexpr size_t joining_table_count = table_blob::joining_table_count;
 inline constexpr size_t combining_range_count =
     table_blob::combining_range_count;
@@ -254,6 +255,10 @@ inline constexpr size_t kCompBlockCols =
 inline constexpr size_t kDecompBlockRows = table_blob::decomposition_block_rows;
 inline constexpr size_t kCccBlockRows = table_blob::ccc_block_rows;
 inline constexpr size_t kCompBlockRows = table_blob::composition_block_rows;
+inline constexpr size_t kNfcQcBlockCols = table_blob::nfc_qc_block_cols;  // 256
+inline constexpr size_t kNfcQcBlockRows = table_blob::nfc_qc_block_rows;
+inline constexpr size_t kDirBlockCols = table_blob::dir_block_cols;  // 256
+inline constexpr size_t kDirBlockRows = table_blob::dir_block_rows;
 
 // Init state: 0=uninit, 1=in progress, 2=ready, 3=failed.
 inline constexpr uint8_t kTablesUninit = 0;
@@ -351,17 +356,16 @@ inline constexpr uint64_t kTablesSpinLimit = 1'000'000'000ull;
         at(table_blob::off_composition_block));
     composition_data =
         reinterpret_cast<const char32_t*>(at(table_blob::off_composition_data));
+    nfc_qc_index = at(table_blob::off_nfc_qc_index);
+    nfc_qc_block_flat = at(table_blob::off_nfc_qc_block);
 
     id_continue =
         reinterpret_cast<range_pair_ptr>(at(table_blob::off_id_continue_flat));
     id_start =
         reinterpret_cast<range_pair_ptr>(at(table_blob::off_id_start_flat));
 
-    dir_start =
-        reinterpret_cast<const uint32_t*>(at(table_blob::off_dir_start));
-    dir_final =
-        reinterpret_cast<const uint32_t*>(at(table_blob::off_dir_final));
-    dir_value = at(table_blob::off_dir_value);
+    dir_index = at(table_blob::off_dir_index);
+    dir_block_flat = at(table_blob::off_dir_block);
     combining_ranges =
         reinterpret_cast<range_pair_ptr>(at(table_blob::off_combining_flat));
     joining_start =
@@ -427,6 +431,20 @@ inline const uint16_t* composition_block_row(uint8_t bi) noexcept {
     bi = 0;
   }
   return composition_block_flat + static_cast<size_t>(bi) * kCompBlockCols;
+}
+
+inline const uint8_t* nfc_qc_block_row(uint8_t bi) noexcept {
+  if (bi >= kNfcQcBlockRows) {
+    bi = 0;
+  }
+  return nfc_qc_block_flat + static_cast<size_t>(bi) * kNfcQcBlockCols;
+}
+
+inline const uint8_t* dir_block_row(uint8_t bi) noexcept {
+  if (bi >= kDirBlockRows) {
+    bi = 0;
+  }
+  return dir_block_flat + static_cast<size_t>(bi) * kDirBlockCols;
 }
 
 }  // namespace ada::idna

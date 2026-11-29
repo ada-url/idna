@@ -6,7 +6,7 @@
 
 namespace ada::idna {
 
-// Values stored in dir_value; keep in sync with BIDI_CLASSES in
+// Values stored in dir_block; keep in sync with BIDI_CLASSES in
 // scripts/unicode_data_table.py.
 enum direction : uint8_t {
   NONE,
@@ -39,8 +39,9 @@ enum direction : uint8_t {
 // scripts/unicode_data_table.py. Code points without a range are U.
 enum class joining_type : uint8_t { U, C, D, L, R, T };
 
-// Bidi direction and Joining_Type ranges live in the compressed blob as const
-// SoA arrays (dir_* and joining_*). See table_store.hpp layout asserts.
+// The Bidi_Class of every code point is a two-stage table (dir_index and
+// dir_block); Joining_Type ranges are const SoA arrays (joining_*). Both live
+// in the compressed blob. See table_store.hpp layout asserts.
 // Regenerate with: python3 scripts/unicode_data_table.py --write
 
 // Defined in normalization.cpp.
@@ -64,11 +65,13 @@ inline static size_t find_range(const uint32_t* start, const uint32_t* last,
   return lo < count && code_point >= start[lo] ? lo : count;
 }
 
-// Assumes ensure_tables() has already been called by is_label_valid().
+// Assumes ensure_tables() has already been called.
 inline static direction find_direction(uint32_t code_point) noexcept {
-  size_t i = find_range(dir_start, dir_final, dir_table_count, code_point);
-  return i == dir_table_count ? direction::NONE
-                              : static_cast<direction>(dir_value[i]);
+  if (code_point >= 0x110000) {
+    return direction::NONE;
+  }
+  return static_cast<direction>(
+      dir_block_row(dir_index[code_point >> 8])[code_point & 0xFF]);
 }
 
 // Assumes ensure_tables() has already been called by is_label_valid().
@@ -145,8 +148,8 @@ inline static bool is_rtl_label(const std::u32string_view label) noexcept {
 // Same as is_rtl_label, but loads the Bidi tables first. Visible to to_ascii
 // and to_unicode, which are part of this translation unit.
 inline static bool label_contains_rtl(std::u32string_view label) noexcept {
-  if (label.empty() || !ensure_tables() || dir_start == nullptr ||
-      dir_final == nullptr || dir_value == nullptr) {
+  if (label.empty() || !ensure_tables() || dir_index == nullptr ||
+      dir_block_flat == nullptr) {
     return false;
   }
   return is_rtl_label(label);
@@ -160,10 +163,9 @@ static bool check_label(const std::u32string_view label, bool bidi_domain) {
   if (label.empty()) {
     return true;
   }
-  if (!ensure_tables() || combining_ranges == nullptr || dir_start == nullptr ||
-      dir_final == nullptr || dir_value == nullptr ||
-      joining_start == nullptr || joining_final == nullptr ||
-      joining_value == nullptr) {
+  if (!ensure_tables() || combining_ranges == nullptr || dir_index == nullptr ||
+      dir_block_flat == nullptr || joining_start == nullptr ||
+      joining_final == nullptr || joining_value == nullptr) {
     return false;
   }
 

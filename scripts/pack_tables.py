@@ -15,8 +15,8 @@ Regenerate identifier tables from DerivedCoreProperties.txt and repack:
   python3 scripts/derived_table.py --write
 
 Regenerate normalization and validity (bidi/combining/joining) tables from
-UnicodeData.txt, CompositionExclusions.txt and DerivedJoiningType.txt and
-repack:
+UnicodeData.txt, CompositionExclusions.txt, DerivedNormalizationProps.txt and
+DerivedJoiningType.txt and repack:
 
   python3 scripts/unicode_data_table.py --write
 
@@ -38,9 +38,9 @@ Update only some sections programmatically:
 Section layout (all present in the blob)
 ----------------------------------------
   Mapping:     idna_stage1, idna_stage2, idna_bool_blocks, idna_utf8_mappings
-  Norm:        decomposition_*, ccc_*, composition_*
+  Norm:        decomposition_*, ccc_*, composition_*, nfc_qc_*
   Identifier:  id_continue_flat, id_start_flat
-  Validity:    dir_start, dir_final, dir_value, combining_flat,
+  Validity:    dir_index, dir_block, combining_flat,
                joining_start, joining_final, joining_value
 
 load_blob_sections() skips sections that the current blob does not have yet,
@@ -74,11 +74,12 @@ SECTION_ORDER = [
     ("composition_index", "u8"),
     ("composition_block", "u16"),
     ("composition_data", "u32"),
+    ("nfc_qc_index", "u8"),
+    ("nfc_qc_block", "u8"),
     ("id_continue_flat", "u32"),
     ("id_start_flat", "u32"),
-    ("dir_start", "u32"),
-    ("dir_final", "u32"),
-    ("dir_value", "u8"),
+    ("dir_index", "u8"),
+    ("dir_block", "u8"),
     ("combining_flat", "u32"),
     ("joining_start", "u32"),
     ("joining_final", "u32"),
@@ -183,9 +184,12 @@ def write_blob(sections: dict[str, Any], path: Path = BLOB_PATH) -> None:
         "ccc_block_cols": 256,
         "composition_block_rows": block_rows("composition_block", 257),
         "composition_block_cols": 257,
+        "nfc_qc_block_rows": block_rows("nfc_qc_block", 256),
+        "nfc_qc_block_cols": 256,
+        "dir_block_rows": block_rows("dir_block", 256),
+        "dir_block_cols": 256,
         "id_continue_count": len(sections["id_continue_flat"]) // 2,
         "id_start_count": len(sections["id_start_flat"]) // 2,
-        "dir_table_count": len(sections["dir_start"]),
         "combining_range_count": len(sections["combining_flat"]) // 2,
         "joining_table_count": len(sections["joining_start"]),
     }

@@ -1,6 +1,9 @@
 #include "ada/idna/punycode.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace ada::idna {
 
@@ -186,6 +189,90 @@ bool verify_punycode(std::string_view input) {
   return true;
 }
 
+// Appends the generalized variable-length integer for `delta` (RFC 3492
+// section 6.3).
+static void encode_delta(int32_t delta, int32_t bias, std::string &out) {
+  int32_t q = delta;
+  for (int32_t k = base;; k += base) {
+    int32_t t = k <= bias ? tmin : k >= bias + tmax ? tmax : k - bias;
+    if (q < t) {
+      break;
+    }
+    out.push_back(digit_to_char(t + ((q - t) % (base - t))));
+    q = (q - t) / (base - t);
+  }
+  out.push_back(digit_to_char(q));
+}
+
+// Labels with more than this many non-basic code points are encoded by
+// encode_long_label instead of the RFC 3492 loop in utf32_to_punycode.
+constexpr size_t long_label_threshold = 64;
+
+// Encodes the non-basic code points of `input`, with the same output as the
+// loop in utf32_to_punycode. That loop scans the label once per distinct
+// non-basic code point, which is quadratic on long labels. This function takes
+// O(n log n): it sorts the non-basic code points and gets each delta from the
+// decoder state <n, i> of RFC 3492 section 6.2. The decoder inserts code point
+// n at index i of the string decoded so far, and a delta is the number of
+// states from just after the previous insertion to the next one. The first `b`
+// characters written to `out` are the basic code points.
+static bool encode_long_label(std::u32string_view input, std::string &out,
+                              size_t b) {
+  const size_t length = input.size();
+  // The decoder inserts in order of code point, then of position.
+  std::vector<std::pair<char32_t, size_t>> order;
+  order.reserve(length - b);
+  for (size_t position = 0; position < length; position++) {
+    if (input[position] >= 0x80) {
+      order.emplace_back(input[position], position);
+    }
+  }
+  std::sort(order.begin(), order.end());
+
+  // Fenwick tree over the positions of `input`, counting the code points the
+  // decoder has so far: at first the basic ones. `x & (~x + 1)` is the lowest
+  // set bit of x.
+  std::vector<size_t> tree(length + 1, 0);
+  for (size_t x = 1; x <= length; x++) {
+    if (input[x - 1] < 0x80) {
+      tree[x]++;
+    }
+    size_t parent = x + (x & (~x + 1));
+    if (parent <= length) {
+      tree[parent] += tree[x];
+    }
+  }
+
+  uint32_t n = initial_n;
+  size_t i = 0;
+  int32_t bias = initial_bias;
+  size_t h = b;
+  for (const auto &[code_point, position] : order) {
+    // The decoder's string holds h code points. This one goes at the index
+    // equal to the number of them that come before `position` in `input`.
+    size_t index = 0;
+    for (size_t x = position; x > 0; x -= x & (~x + 1)) {
+      index += tree[x];
+    }
+    // A state <n, i> has rank n * (h + 1) + i. Neither step wraps: `index` is
+    // at least `i` when the code point repeats, and otherwise the product is
+    // at least h + 1, which is more than `i`.
+    uint64_t delta = uint64_t(code_point - n) * (h + 1) + index - i;
+    if (delta > 0x7fffffff) {
+      return false;
+    }
+    encode_delta(int32_t(delta), bias, out);
+    bias = adapt(int32_t(delta), int32_t(h + 1), h == b);
+    n = code_point;
+    i = index + 1;
+    ++h;
+    for (size_t x = position + 1; x <= length; x += x & (~x + 1)) {
+      tree[x]++;
+    }
+  }
+  return true;
+}
+
 bool utf32_to_punycode(std::u32string_view input, std::string &out) {
   out.reserve(input.size() + out.size());
   uint32_t n = initial_n;
@@ -205,6 +292,9 @@ bool utf32_to_punycode(std::u32string_view input, std::string &out) {
   size_t b = h;
   if (b > 0) {
     out.push_back('-');
+  }
+  if (input.size() - b > long_label_threshold) {
+    return encode_long_label(input, out, b);
   }
   while (h < input.size()) {
     uint32_t m = 0x10FFFF;

@@ -281,3 +281,23 @@ TEST(Safety, IsAlreadyNfcNeverClaimsNfcForAPairThatNormalizes) {
     }
   }
 }
+
+// Canonical ordering is a stable sort by combining class within each run of
+// non-starters. U+0316 has class 220; U+0300 and U+0301 both have class 230
+// and must keep their relative order.
+TEST(Safety, NormalizeSortsLongMarkRuns) {
+  std::u32string input = U"x";
+  std::u32string expected = U"x";
+  for (int i = 0; i < 20; i++) {
+    input += U"\u0301\u0316\u0300";
+  }
+  expected += std::u32string(20, U'\u0316');
+  for (int i = 0; i < 20; i++) {
+    expected += U"\u0301\u0300";
+  }
+  // A starter ends the run; the short run after it is sorted on its own.
+  input += U"x\u0301\u0316";
+  expected += U"x\u0316\u0301";
+  ASSERT_TRUE(ada::idna::normalize(input));
+  EXPECT_EQ(input, expected);
+}

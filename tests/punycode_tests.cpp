@@ -132,3 +132,63 @@ TEST(punycode_tests, leading_delimiter_is_invalid) {
   EXPECT_TRUE(ada::idna::punycode_to_utf32("-q----jra", out));
   EXPECT_EQ(out, std::u32string(U"-q--\u00E4-"));
 }
+
+// Labels with more than 64 non-basic code points take the sorted encoder.
+// Its output must be the RFC 3492 reference encoding.
+TEST(punycode_tests, long_label_matches_reference_encoding) {
+  std::u32string label;
+  for (char32_t i = 0; i < 100; i++) {
+    label.push_back(U'a' + i % 26);
+    label.push_back(0x4E00 + (i * 37) % 200);
+  }
+  // Produced by the reference loop (one pass per distinct code point).
+  const std::string expected =
+      "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl"
+      "mnopqrstuvwxyzabcdefghijklmnopqrstuv-v194nkoanczdxdv6aqczdu7aqc1"
+      "d2d63avc4d5d39awc4d5dx4a1c7d8du0b2cres1b4cteue15a7csete01bedvewe"
+      "07ahdyeze53bkd1e24bmdze0e63bmd2e24bod4e5et0bud7e8e56bodpf25bqd8e"
+      "9e36btdpfy7bvdrfsf22b4dufvfz9b1dxfu0c3dzf0fu9b6dxfo0c8dzf0f74bce"
+      "2f3fn2cfe5f";
+  std::string out;
+  ASSERT_TRUE(ada::idna::utf32_to_punycode(label, out));
+  EXPECT_EQ(out, expected);
+}
+
+TEST(punycode_tests, long_labels_round_trip) {
+  const size_t lengths[] = {65, 200, 1000, 5000};
+  for (size_t length : lengths) {
+    std::u32string distinct, repeated, mixed;
+    for (size_t i = 0; i < length; i++) {
+      distinct.push_back(char32_t(0x4E00 + i));
+      repeated.push_back(char32_t(0x00E9 + i % 3));
+      mixed.push_back(i % 3 == 0 ? char32_t(U'a' + i % 26)
+                                 : char32_t(0x10000 + (i * 7919) % 50000));
+    }
+    for (const std::u32string& label : {distinct, repeated, mixed}) {
+      std::string puny;
+      ASSERT_TRUE(ada::idna::utf32_to_punycode(label, puny)) << length;
+      std::u32string back;
+      ASSERT_TRUE(ada::idna::punycode_to_utf32(puny, back)) << length;
+      EXPECT_EQ(back, label) << length;
+    }
+  }
+}
+
+TEST(punycode_tests, long_label_rejects_surrogates_and_overflow) {
+  std::u32string label(100, char32_t(0x4E00));
+  label[70] = 0xD800;
+  std::string out;
+  EXPECT_FALSE(ada::idna::utf32_to_punycode(label, out));
+  // The first delta is (0x10007F - 0x80) * (basic + 1) + basic. With 2047
+  // basic code points that is 0x7fffffff, the largest delta RFC 3492 allows.
+  const std::u32string high(65, char32_t(0x10007F));
+  const std::u32string largest_delta = std::u32string(2047, U'a') + high;
+  out.clear();
+  ASSERT_TRUE(ada::idna::utf32_to_punycode(largest_delta, out));
+  std::u32string back;
+  ASSERT_TRUE(ada::idna::punycode_to_utf32(out, back));
+  EXPECT_EQ(back, largest_delta);
+  out.clear();
+  EXPECT_FALSE(
+      ada::idna::utf32_to_punycode(std::u32string(2048, U'a') + high, out));
+}

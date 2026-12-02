@@ -2,6 +2,7 @@
 #include "table_store.hpp"
 #include "normalization_tables.cpp"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace ada::idna {
@@ -125,10 +126,33 @@ uint8_t get_ccc(char32_t c) noexcept {
   return ccc_block_row(ccc_index[c >> 8])[c % 256];
 }
 
+// Runs of non-starters longer than this are sorted with std::stable_sort, so
+// that a run of k marks takes O(k log k) instead of O(k^2).
+constexpr size_t long_mark_run = 32;
+
 void sort_marks(std::u32string& input) {
-  for (size_t idx = 1; idx < input.size(); idx++) {
+  size_t run_start = 0;
+  for (size_t idx = 0; idx < input.size(); idx++) {
     uint8_t ccc = get_ccc(input[idx]);
     if (ccc == 0) {
+      run_start = idx + 1;
+      continue;
+    }
+    if (idx - run_start >= long_mark_run) {
+      // Canonical ordering is a stable sort by combining class of each run of
+      // non-starters. The start of this run is already in order, and a stable
+      // sort of the whole run keeps that.
+      size_t run_end = idx + 1;
+      while (run_end < input.size() && get_ccc(input[run_end]) != 0) {
+        run_end++;
+      }
+      std::stable_sort(input.data() + run_start, input.data() + run_end,
+                       [](char32_t left, char32_t right) {
+                         return get_ccc(left) < get_ccc(right);
+                       });
+      // input[run_end] is a starter or the end of the string.
+      idx = run_end;
+      run_start = run_end + 1;
       continue;
     }
     auto current_character = input[idx];
